@@ -1,0 +1,720 @@
+--// HALF PUNCH // HEIGHT MANAGEMENT PANEL [BYPASSER] By FATAL_ROOT
+--// Toggle Menu: RightShift | Close Button: X
+
+if getgenv()._HPProCleanup then
+    pcall(getgenv()._HPProCleanup)
+end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+
+local LocalPlayer = Players.LocalPlayer
+
+local Connections = {}
+local function TrackConn(conn)
+    table.insert(Connections, conn)
+    return conn
+end
+
+--// Settings
+local Config = {
+    HeightExtend = false,
+    HeightExtendKey = Enum.KeyCode.Unknown,
+    HeightScale = 2.2,       -- Target torso/head height multiplier (Y)
+    WidthScale = 2.2,        -- Target weight / width multiplier (X and Z)
+    LegScale = 1.0,          -- Target leg length multiplier (Y)
+    GrowthSpeed = 8.0,       -- Gradual growth interpolation speed
+
+    ArmExtend = false,
+    ArmExtendKey = Enum.KeyCode.Unknown,
+    ArmLengthScale = 2.5,    -- Arm / hand length multiplier (Y)
+
+    HandEnlarge = false,
+    HandEnlargeKey = Enum.KeyCode.Unknown,
+    HandSize = 6.0,          -- Hand width/thickness multiplier
+    HandTransparency = 0.25
+}
+
+local Theme = {
+    Bg = Color3.fromRGB(13, 13, 17),
+    Surface = Color3.fromRGB(20, 20, 26),
+    SurfaceAlt = Color3.fromRGB(27, 27, 35),
+    Accent = Color3.fromRGB(220, 38, 56),
+    Text = Color3.fromRGB(242, 242, 246),
+    SubText = Color3.fromRGB(145, 148, 160),
+    Border = Color3.fromRGB(42, 42, 54)
+}
+
+local function GetCharacter()
+    return LocalPlayer.Character
+end
+
+local function GetHumanoid(char)
+    char = char or GetCharacter()
+    return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function GetSafeGuiParent()
+    if typeof(gethui) == "function" then
+        local ok, res = pcall(gethui)
+        if ok and res then return res end
+    end
+    local ok, core = pcall(function() return game:GetService("CoreGui") end)
+    if ok and core then return core end
+    return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+--// =========================================================================
+--// HEIGHT & WEIGHT / LEGS / HAND EXTENSION & ENLARGEMENT
+--// =========================================================================
+local OrigPartData = {}
+local OrigJointData = {}
+local OrigHipHeight = nil
+local OrigHRPData = nil
+
+local SmoothState = {
+    H = 1.0,
+    W = 1.0,
+    Leg = 1.0,
+    ArmLen = 1.0,
+    Hand = 1.0,
+    Trans = 0.0,
+    HeightActive = false,
+    ArmLenActive = false,
+    HandActive = false
+}
+
+local FeatherPhysics = PhysicalProperties.new(0.01, 0.7, 0.0, 1.0, 1.0)
+
+local HandPartsMap = {
+    ["RightHand"] = true,
+    ["LeftHand"] = true,
+    ["RightLowerArm"] = true,
+    ["LeftLowerArm"] = true,
+    ["Right Arm"] = true,
+    ["Left Arm"] = true
+}
+
+local AllArmPartsMap = {
+    ["RightHand"] = true,
+    ["LeftHand"] = true,
+    ["RightLowerArm"] = true,
+    ["LeftLowerArm"] = true,
+    ["RightUpperArm"] = true,
+    ["LeftUpperArm"] = true,
+    ["Right Arm"] = true,
+    ["Left Arm"] = true
+}
+
+local LegPartsMap = {
+    ["Left Leg"] = true,
+    ["Right Leg"] = true,
+    ["LeftUpperLeg"] = true,
+    ["RightUpperLeg"] = true,
+    ["LeftLowerLeg"] = true,
+    ["RightLowerLeg"] = true,
+    ["LeftFoot"] = true,
+    ["RightFoot"] = true
+}
+
+local RightArmJoints = {
+    ["Right Shoulder"] = true,
+    ["RightShoulder"] = true,
+    ["RightElbow"] = true,
+    ["RightWrist"] = true
+}
+
+local LeftArmJoints = {
+    ["Left Shoulder"] = true,
+    ["LeftShoulder"] = true,
+    ["LeftElbow"] = true,
+    ["LeftWrist"] = true
+}
+
+local LegJointsMap = {
+    ["Left Hip"] = true,
+    ["Right Hip"] = true,
+    ["LeftHip"] = true,
+    ["RightHip"] = true,
+    ["LeftKnee"] = true,
+    ["RightKnee"] = true,
+    ["LeftAnkle"] = true,
+    ["RightAnkle"] = true
+}
+
+local function ResetRigCache()
+    table.clear(OrigPartData)
+    table.clear(OrigJointData)
+    OrigHipHeight = nil
+    OrigHRPData = nil
+    SmoothState.H = 1.0
+    SmoothState.W = 1.0
+    SmoothState.Leg = 1.0
+    SmoothState.ArmLen = 1.0
+    SmoothState.Hand = 1.0
+    SmoothState.Trans = 0.0
+end
+
+local function StepSmoothValues(dt)
+    local alpha = math.clamp(dt * Config.GrowthSpeed, 0, 1)
+
+    local targetH = Config.HeightExtend and Config.HeightScale or 1.0
+    local targetW = Config.HeightExtend and Config.WidthScale or 1.0
+    local targetLeg = Config.HeightExtend and Config.LegScale or 1.0
+    local targetArmLen = Config.ArmExtend and Config.ArmLengthScale or 1.0
+    local targetHand = Config.HandEnlarge and Config.HandSize or 1.0
+    local targetTrans = Config.HandEnlarge and Config.HandTransparency or 0.0
+
+    SmoothState.H = SmoothState.H + (targetH - SmoothState.H) * alpha
+    SmoothState.W = SmoothState.W + (targetW - SmoothState.W) * alpha
+    SmoothState.Leg = SmoothState.Leg + (targetLeg - SmoothState.Leg) * alpha
+    SmoothState.ArmLen = SmoothState.ArmLen + (targetArmLen - SmoothState.ArmLen) * alpha
+    SmoothState.Hand = SmoothState.Hand + (targetHand - SmoothState.Hand) * alpha
+    SmoothState.Trans = SmoothState.Trans + (targetTrans - SmoothState.Trans) * alpha
+
+    if math.abs(SmoothState.H - targetH) < 0.002 then SmoothState.H = targetH end
+    if math.abs(SmoothState.W - targetW) < 0.002 then SmoothState.W = targetW end
+    if math.abs(SmoothState.Leg - targetLeg) < 0.002 then SmoothState.Leg = targetLeg end
+    if math.abs(SmoothState.ArmLen - targetArmLen) < 0.002 then SmoothState.ArmLen = targetArmLen end
+    if math.abs(SmoothState.Hand - targetHand) < 0.002 then SmoothState.Hand = targetHand end
+    if math.abs(SmoothState.Trans - targetTrans) < 0.002 then SmoothState.Trans = targetTrans end
+
+    SmoothState.HeightActive = Config.HeightExtend
+        or (math.abs(SmoothState.H - 1.0) > 0.005)
+        or (math.abs(SmoothState.Leg - 1.0) > 0.005)
+        or (math.abs(SmoothState.W - 1.0) > 0.005)
+
+    SmoothState.ArmLenActive = Config.ArmExtend
+        or (math.abs(SmoothState.ArmLen - 1.0) > 0.005)
+
+    SmoothState.HandActive = Config.HandEnlarge
+        or (math.abs(SmoothState.Hand - 1.0) > 0.005)
+end
+
+local function ApplyRigScaling()
+    local char = GetCharacter()
+    local hum = GetHumanoid(char)
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not char or not hum or not hrp then return end
+
+    if OrigHipHeight == nil then
+        OrigHipHeight = hum.HipHeight
+    end
+    if not OrigHRPData then
+        OrigHRPData = {
+            Size = hrp.Size,
+            CustomPhysicalProperties = hrp.CustomPhysicalProperties
+        }
+    end
+
+    local isR15 = (hum.RigType == Enum.HumanoidRigType.R15)
+    local isAnyScaling = SmoothState.HeightActive or SmoothState.ArmLenActive or SmoothState.HandActive
+    local hScale = SmoothState.H
+    local wScale = SmoothState.W
+    local legScale = SmoothState.Leg
+    local armLenScale = SmoothState.ArmLen
+    local handMult = SmoothState.Hand
+
+    -- Root part balance
+    if SmoothState.HeightActive then
+        hrp.Size = Vector3.new(
+            OrigHRPData.Size.X * wScale,
+            OrigHRPData.Size.Y * hScale,
+            OrigHRPData.Size.Z * wScale
+        )
+        hrp.CustomPhysicalProperties = FeatherPhysics
+    else
+        hrp.Size = OrigHRPData.Size
+        hrp.CustomPhysicalProperties = OrigHRPData.CustomPhysicalProperties
+    end
+
+    -- 1. Part Sizes
+    for _, part in ipairs(char:GetChildren()) do
+        if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+            if not OrigPartData[part] then
+                OrigPartData[part] = {
+                    Size = part.Size,
+                    Transparency = part.Transparency,
+                    Massless = part.Massless,
+                    CustomPhysicalProperties = part.CustomPhysicalProperties
+                }
+            end
+
+            local orig = OrigPartData[part]
+            local isHandPart = HandPartsMap[part.Name] == true
+            local isArmPart = AllArmPartsMap[part.Name] == true
+            local isLegPart = LegPartsMap[part.Name] == true
+
+            if isHandPart and SmoothState.HandActive then
+                local widthScale = math.max(wScale, handMult)
+                local lengthScale = math.max(hScale * armLenScale, handMult * 0.85)
+                part.Size = Vector3.new(
+                    orig.Size.X * widthScale,
+                    orig.Size.Y * lengthScale,
+                    orig.Size.Z * widthScale
+                )
+                part.Transparency = SmoothState.Trans
+                part.Massless = true
+                part.CustomPhysicalProperties = FeatherPhysics
+            elseif isArmPart then
+                local yMult = hScale * (SmoothState.ArmLenActive and armLenScale or 1.0)
+                part.Size = Vector3.new(
+                    orig.Size.X * wScale,
+                    orig.Size.Y * yMult,
+                    orig.Size.Z * wScale
+                )
+                part.Transparency = orig.Transparency
+                part.Massless = isAnyScaling
+                part.CustomPhysicalProperties = isAnyScaling and FeatherPhysics or orig.CustomPhysicalProperties
+            elseif isLegPart then
+                part.Size = Vector3.new(
+                    orig.Size.X * wScale,
+                    orig.Size.Y * legScale,
+                    orig.Size.Z * wScale
+                )
+                part.Transparency = orig.Transparency
+                part.Massless = orig.Massless
+                part.CustomPhysicalProperties = SmoothState.HeightActive and FeatherPhysics or orig.CustomPhysicalProperties
+            else
+                part.Size = Vector3.new(
+                    orig.Size.X * wScale,
+                    orig.Size.Y * hScale,
+                    orig.Size.Z * wScale
+                )
+                part.Transparency = orig.Transparency
+                part.Massless = orig.Massless
+                part.CustomPhysicalProperties = SmoothState.HeightActive and FeatherPhysics or orig.CustomPhysicalProperties
+            end
+        end
+    end
+
+    -- Accessory weight reduction
+    for _, acc in ipairs(char:GetChildren()) do
+        if acc:IsA("Accessory") then
+            local handle = acc:FindFirstChild("Handle")
+            if handle and handle:IsA("BasePart") then
+                handle.Massless = isAnyScaling
+                if isAnyScaling then
+                    handle.CustomPhysicalProperties = FeatherPhysics
+                end
+            end
+        end
+    end
+
+    -- 2. Joint (Motor6D) Alignment
+    for _, desc in ipairs(char:GetDescendants()) do
+        if desc:IsA("Motor6D") then
+            if not OrigJointData[desc] then
+                OrigJointData[desc] = {
+                    C0 = desc.C0,
+                    C1 = desc.C1
+                }
+            end
+
+            local origJ = OrigJointData[desc]
+            local c0Pos = origJ.C0.Position
+            local c1Pos = origJ.C1.Position
+
+            local c0Rot = origJ.C0 - c0Pos
+            local c1Rot = origJ.C1 - c1Pos
+
+            local isNeck = (desc.Name == "Neck") or (desc.Part1 and desc.Part1.Name == "Head")
+            local isLegJoint = LegJointsMap[desc.Name] == true or (desc.Part1 and LegPartsMap[desc.Part1.Name] == true)
+            local isRightArm = RightArmJoints[desc.Name] == true
+            local isLeftArm = LeftArmJoints[desc.Name] == true
+
+            if isNeck then
+                desc.C0 = c0Rot + Vector3.new(c0Pos.X * wScale, c0Pos.Y * hScale, c0Pos.Z * wScale)
+                desc.C1 = c1Rot + Vector3.new(c1Pos.X * wScale, c1Pos.Y * hScale, c1Pos.Z * wScale)
+            elseif isLegJoint then
+                desc.C0 = c0Rot + Vector3.new(c0Pos.X * wScale, c0Pos.Y * hScale, c0Pos.Z * wScale)
+                desc.C1 = c1Rot + c1Pos
+            elseif isRightArm or isLeftArm then
+                local armReachMult = hScale * (SmoothState.ArmLenActive and (armLenScale * 0.75 + 0.25) or 1.0)
+                local extraHand = (SmoothState.HandActive and HandPartsMap[desc.Part1 and desc.Part1.Name or ""]) and (1 + (handMult - 1) * 0.35) or 1.0
+                local yFactor = armReachMult * extraHand
+                desc.C0 = c0Rot + Vector3.new(c0Pos.X * wScale, c0Pos.Y * yFactor, c0Pos.Z * wScale)
+                desc.C1 = c1Rot + Vector3.new(c1Pos.X * wScale, c1Pos.Y * yFactor, c1Pos.Z * wScale)
+            else
+                desc.C0 = c0Rot + Vector3.new(c0Pos.X * wScale, c0Pos.Y * hScale, c0Pos.Z * wScale)
+                desc.C1 = c1Rot + Vector3.new(c1Pos.X * wScale, c1Pos.Y * hScale, c1Pos.Z * wScale)
+            end
+        end
+    end
+
+    if SmoothState.HeightActive then
+        if isR15 then
+            hum.HipHeight = math.max(OrigHipHeight, 2.0) * legScale
+        else
+            hum.HipHeight = OrigHipHeight + (2.0 * (legScale - 1.0))
+        end
+    else
+        hum.HipHeight = OrigHipHeight
+    end
+end
+
+TrackConn(LocalPlayer.CharacterAdded:Connect(function()
+    ResetRigCache()
+end))
+
+--// =========================================================================
+--// HEIGHT MANAGEMENT PANEL UI
+--// =========================================================================
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "HalfPunchHeightManagementPanel"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = GetSafeGuiParent()
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Size = UDim2.new(0, 960, 0, 420)
+MainFrame.Position = UDim2.new(0.5, -480, 0.06, 0)
+MainFrame.BackgroundColor3 = Theme.Bg
+MainFrame.BorderSizePixel = 0
+MainFrame.ClipsDescendants = true
+MainFrame.Parent = ScreenGui
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 14)
+
+local Stroke = Instance.new("UIStroke")
+Stroke.Color = Theme.Border
+Stroke.Thickness = 1.5
+Stroke.Parent = MainFrame
+
+local TopLine = Instance.new("Frame")
+TopLine.Size = UDim2.new(1, 0, 0, 3)
+TopLine.BackgroundColor3 = Theme.Accent
+TopLine.BorderSizePixel = 0
+TopLine.Parent = MainFrame
+
+local Header = Instance.new("Frame")
+Header.Size = UDim2.new(1, 0, 0, 46)
+Header.Position = UDim2.new(0, 0, 0, 3)
+Header.BackgroundTransparency = 1
+Header.Parent = MainFrame
+
+local TitleLabel = Instance.new("TextLabel")
+TitleLabel.Size = UDim2.new(0.76, 0, 1, 0)
+TitleLabel.Position = UDim2.new(0, 18, 0, 0)
+TitleLabel.BackgroundTransparency = 1
+TitleLabel.Text = "HEIGHT MANAGEMENT PANEL   BYPASSER   By FATAL_ROOT"
+TitleLabel.Font = Enum.Font.GothamBold
+TitleLabel.TextSize = 14
+TitleLabel.TextColor3 = Theme.Text
+TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+TitleLabel.TextTruncate = Enum.TextTruncate.AtEnd
+TitleLabel.Parent = Header
+
+local BadgeLabel = Instance.new("TextLabel")
+BadgeLabel.Size = UDim2.new(0, 96, 0, 26)
+BadgeLabel.Position = UDim2.new(1, -152, 0.5, -13)
+BadgeLabel.BackgroundColor3 = Theme.SurfaceAlt
+BadgeLabel.Text = "RightShift"
+BadgeLabel.Font = Enum.Font.Code
+BadgeLabel.TextSize = 11
+BadgeLabel.TextColor3 = Theme.SubText
+BadgeLabel.Parent = Header
+Instance.new("UICorner", BadgeLabel).CornerRadius = UDim.new(0, 6)
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Name = "CloseButton"
+CloseBtn.Size = UDim2.new(0, 30, 0, 26)
+CloseBtn.Position = UDim2.new(1, -46, 0.5, -13)
+CloseBtn.BackgroundColor3 = Theme.SurfaceAlt
+CloseBtn.Text = "X"
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 12
+CloseBtn.TextColor3 = Theme.Text
+CloseBtn.BorderSizePixel = 0
+CloseBtn.Parent = Header
+Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
+
+local CloseStroke = Instance.new("UIStroke")
+CloseStroke.Color = Theme.Border
+CloseStroke.Thickness = 1
+CloseStroke.Parent = CloseBtn
+
+TrackConn(CloseBtn.MouseEnter:Connect(function()
+    TweenService:Create(CloseBtn, TweenInfo.new(0.12), {BackgroundColor3 = Theme.Accent}):Play()
+end))
+TrackConn(CloseBtn.MouseLeave:Connect(function()
+    TweenService:Create(CloseBtn, TweenInfo.new(0.12), {BackgroundColor3 = Theme.SurfaceAlt}):Play()
+end))
+TrackConn(CloseBtn.MouseButton1Click:Connect(function()
+    MainFrame.Visible = false
+end))
+
+-- Horizontal Panel Dragging
+local dragging, dragInput, dragStart, startPos
+TrackConn(Header.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = true
+        dragStart = input.Position
+        startPos = MainFrame.Position
+    end
+end))
+TrackConn(Header.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement then
+        dragInput = input
+    end
+end))
+TrackConn(UserInputService.InputChanged:Connect(function(input)
+    if input == dragInput and dragging then
+        local delta = input.Position - dragStart
+        MainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+    end
+end))
+TrackConn(UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = false
+    end
+end))
+
+local ContentHolder = Instance.new("Frame")
+ContentHolder.Size = UDim2.new(1, -32, 1, -64)
+ContentHolder.Position = UDim2.new(0, 16, 0, 54)
+ContentHolder.BackgroundTransparency = 1
+ContentHolder.Parent = MainFrame
+
+local Grid = Instance.new("UIGridLayout")
+Grid.CellSize = UDim2.new(0, 300, 0, 58)
+Grid.CellPadding = UDim2.new(0, 14, 0, 10)
+Grid.FillDirection = Enum.FillDirection.Horizontal
+Grid.SortOrder = Enum.SortOrder.LayoutOrder
+Grid.Parent = ContentHolder
+
+local KeybindCallbacks = {}
+local ListeningKeybind = nil
+local orderCounter = 0
+
+local function NextOrder()
+    orderCounter += 1
+    return orderCounter
+end
+
+local function AddToggle(labelText, configKey, keybindConfigKey)
+    local row = Instance.new("Frame")
+    row.LayoutOrder = NextOrder()
+    row.BackgroundColor3 = Theme.Surface
+    row.BorderSizePixel = 0
+    row.Parent = ContentHolder
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 9)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0.52, -8, 1, 0)
+    lbl.Position = UDim2.new(0, 14, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = labelText
+    lbl.Font = Enum.Font.GothamMedium
+    lbl.TextSize = 13
+    lbl.TextColor3 = Theme.Text
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextTruncate = Enum.TextTruncate.AtEnd
+    lbl.Parent = row
+
+    local pill = Instance.new("TextButton")
+    pill.Size = UDim2.new(0, 48, 0, 24)
+    pill.Position = UDim2.new(1, -60, 0.5, -12)
+    pill.BackgroundColor3 = Config[configKey] and Theme.Accent or Theme.SurfaceAlt
+    pill.Text = ""
+    pill.Parent = row
+    Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 18, 0, 18)
+    knob.Position = Config[configKey] and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9)
+    knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    knob.BorderSizePixel = 0
+    knob.Parent = pill
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+    local function SetState(state)
+        Config[configKey] = state
+        pill.BackgroundColor3 = state and Theme.Accent or Theme.SurfaceAlt
+        local goalPos = state and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9)
+        TweenService:Create(knob, TweenInfo.new(0.15), {Position = goalPos}):Play()
+    end
+
+    TrackConn(pill.MouseButton1Click:Connect(function()
+        SetState(not Config[configKey])
+    end))
+
+    local bindBtn = Instance.new("TextButton")
+    bindBtn.Size = UDim2.new(0, 62, 0, 24)
+    bindBtn.Position = UDim2.new(1, -128, 0.5, -12)
+    bindBtn.BackgroundColor3 = Theme.SurfaceAlt
+    bindBtn.Text = Config[keybindConfigKey] == Enum.KeyCode.Unknown and "None" or Config[keybindConfigKey].Name
+    bindBtn.Font = Enum.Font.Code
+    bindBtn.TextSize = 11
+    bindBtn.TextColor3 = Theme.SubText
+    bindBtn.Parent = row
+    Instance.new("UICorner", bindBtn).CornerRadius = UDim.new(0, 6)
+
+    TrackConn(bindBtn.MouseButton1Click:Connect(function()
+        bindBtn.Text = "..."
+        ListeningKeybind = {Key = keybindConfigKey, Btn = bindBtn}
+    end))
+
+    KeybindCallbacks[keybindConfigKey] = function()
+        SetState(not Config[configKey])
+    end
+end
+
+local function AddSlider(labelText, configKey, minVal, maxVal, decimals, suffix)
+    local card = Instance.new("Frame")
+    card.LayoutOrder = NextOrder()
+    card.BackgroundColor3 = Theme.Surface
+    card.BorderSizePixel = 0
+    card.Parent = ContentHolder
+    Instance.new("UICorner", card).CornerRadius = UDim.new(0, 9)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0.68, -8, 0, 22)
+    lbl.Position = UDim2.new(0, 14, 0, 6)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = labelText
+    lbl.Font = Enum.Font.GothamMedium
+    lbl.TextSize = 13
+    lbl.TextColor3 = Theme.Text
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextTruncate = Enum.TextTruncate.AtEnd
+    lbl.Parent = card
+
+    local valLbl = Instance.new("TextLabel")
+    valLbl.Size = UDim2.new(0.3, -4, 0, 22)
+    valLbl.Position = UDim2.new(0.69, 0, 0, 6)
+    valLbl.BackgroundTransparency = 1
+    valLbl.Font = Enum.Font.Code
+    valLbl.TextSize = 12
+    valLbl.TextColor3 = Theme.Accent
+    valLbl.TextXAlignment = Enum.TextXAlignment.Right
+    valLbl.Parent = card
+
+    local track = Instance.new("Frame")
+    track.Size = UDim2.new(1, -28, 0, 7)
+    track.Position = UDim2.new(0, 14, 0, 38)
+    track.BackgroundColor3 = Theme.SurfaceAlt
+    track.BorderSizePixel = 0
+    track.Parent = card
+    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+    local fill = Instance.new("Frame")
+    fill.BackgroundColor3 = Theme.Accent
+    fill.BorderSizePixel = 0
+    fill.Parent = track
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+    local function UpdateVisual(val)
+        local alpha = math.clamp((val - minVal) / (maxVal - minVal), 0, 1)
+        fill.Size = UDim2.new(alpha, 0, 1, 0)
+        local fmt = decimals > 0 and string.format("%." .. decimals .. "f", val) or tostring(math.floor(val))
+        valLbl.Text = fmt .. (suffix or "")
+    end
+
+    UpdateVisual(Config[configKey])
+
+    local sliding = false
+    local function ApplyMouseX(x)
+        local alpha = math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+        local raw = minVal + (maxVal - minVal) * alpha
+        local mult = 10 ^ decimals
+        local rounded = math.floor(raw * mult + 0.5) / mult
+        Config[configKey] = rounded
+        UpdateVisual(rounded)
+    end
+
+    TrackConn(track.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            sliding = true
+            ApplyMouseX(input.Position.X)
+        end
+    end))
+    TrackConn(UserInputService.InputChanged:Connect(function(input)
+        if sliding and input.UserInputType == Enum.UserInputType.MouseMovement then
+            ApplyMouseX(input.Position.X)
+        end
+    end))
+    TrackConn(UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            sliding = false
+        end
+    end))
+end
+
+--// Ordered Horizontal Controls (3 Columns x 4 Rows = 10 Cards)
+-- Row 1: Height & Weight
+AddToggle("Height + Weight", "HeightExtend", "HeightExtendKey")
+AddSlider("Height Scale", "HeightScale", 1.0, 5.0, 1, "x")
+AddSlider("Weight / Width", "WidthScale", 1.0, 6.0, 1, "x")
+
+-- Row 2: Legs & Growth
+AddSlider("Leg Scale", "LegScale", 0.5, 5.0, 1, "x")
+AddSlider("Growth Speed", "GrowthSpeed", 2.0, 20.0, 1, "x")
+AddToggle("Arm Extend", "ArmExtend", "ArmExtendKey")
+
+-- Row 3: Arm Length & Hand Enlarge + Size
+AddSlider("Arm Length Scale", "ArmLengthScale", 1.0, 6.0, 1, "x")
+AddToggle("Hand Enlarge", "HandEnlarge", "HandEnlargeKey")
+AddSlider("Hand Size", "HandSize", 1.0, 20.0, 1, "x")
+
+-- Row 4: Hand Transparency
+AddSlider("Hand Transparency", "HandTransparency", 0, 0.9, 2, "")
+
+--// Keybind Listener
+TrackConn(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if ListeningKeybind and input.UserInputType == Enum.UserInputType.Keyboard then
+        local key = input.KeyCode
+        if key == Enum.KeyCode.Escape or key == Enum.KeyCode.Backspace then
+            Config[ListeningKeybind.Key] = Enum.KeyCode.Unknown
+            ListeningKeybind.Btn.Text = "None"
+        else
+            Config[ListeningKeybind.Key] = key
+            ListeningKeybind.Btn.Text = key.Name
+        end
+        ListeningKeybind = nil
+        return
+    end
+
+    if gameProcessed then return end
+
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        MainFrame.Visible = not MainFrame.Visible
+        return
+    end
+
+    for cfgKey, cb in pairs(KeybindCallbacks) do
+        if Config[cfgKey] ~= Enum.KeyCode.Unknown and input.KeyCode == Config[cfgKey] then
+            cb()
+        end
+    end
+end))
+
+--// Main Loop
+TrackConn(RunService.Heartbeat:Connect(function(dt)
+    StepSmoothValues(dt)
+    ApplyRigScaling()
+end))
+
+--// Cleanup
+getgenv()._HPProCleanup = function()
+    Config.HeightExtend = false
+    Config.ArmExtend = false
+    Config.HandEnlarge = false
+    SmoothState.H = 1.0
+    SmoothState.W = 1.0
+    SmoothState.Leg = 1.0
+    SmoothState.ArmLen = 1.0
+    SmoothState.Hand = 1.0
+    SmoothState.Trans = 0.0
+    SmoothState.HeightActive = false
+    SmoothState.ArmLenActive = false
+    SmoothState.HandActive = false
+    pcall(ApplyRigScaling)
+    for _, conn in ipairs(Connections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    if ScreenGui then
+        pcall(function() ScreenGui:Destroy() end)
+    end
+end
